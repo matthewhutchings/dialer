@@ -434,6 +434,14 @@ export const api = {
       request<{ ok: boolean; telnyxRecordingId: string | null }>(`/api/calls/${id}/record`, { method: "POST" }),
     reconcile: (id: string) =>
       request<{ attached: boolean }>(`/api/calls/${id}/reconcile`, { method: "POST" }),
+    transcription: (id: string) =>
+      request<{ attemptId: string | null; state: string; canRetry: boolean; canRecover: boolean }>(`/api/calls/${id}/transcription`),
+    recoverTranscription: (id: string) =>
+      request<{ ok: boolean }>(`/api/calls/${id}/transcription/recover`, { method: "POST" }),
+    retryTranscription: (id: string, afterAttemptId: string | null) =>
+      request<{ ok: boolean }>(`/api/calls/${id}/transcription`, {
+        method: "POST", body: JSON.stringify({ afterAttemptId, confirmAdditionalCharge: true }),
+      }),
     /** Fresh, short-lived Telnyx download link for a call's recording. */
     audioUrl: (id: string) => request<{ url: string }>(`/api/calls/${id}/audio?format=json`),
     analyze: (id: string) =>

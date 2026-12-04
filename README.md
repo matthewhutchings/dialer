@@ -559,7 +559,7 @@ sequenceDiagram
     API->>TW: PATCH agencyCalls telnyxRecordingId/recordingUrl
     API->>TX: recordings.retrieve for fresh download URL
     API->>TW: Create permanent agencyRecordingTranscription reservation
-    API->>TX: ai.audio.transcribe {Whisper large-v3-turbo, language:en, file_url} (no retries)
+    API->>TX: ai.audio.transcribe {Nova-3, en-GB, diarize + multichannel, file upload} (one request)
     TX-->>API: transcript text
     API->>TW: Save transcription result on reservation (recoverable)
     API->>TW: PATCH agencyCalls transcript, transcriptionStatus=READY
@@ -587,7 +587,7 @@ sequenceDiagram
     API-->>SP: 302 to the fresh URL
     Note over API,TX: the Telnyx API key never leaves the server
 
-    A->>SP: analyze saved transcript (or auto after Whisper completes)
+    A->>SP: analyze saved speaker-labelled transcript (or auto after transcription)
     SP->>API: POST /api/calls/:id/analyze
     API->>AI: chat/completions {transcript}
     AI-->>API: {summary, sentiment, score, keyPoints, confidence}
@@ -1149,7 +1149,7 @@ served inside Twenty at `/dialer/*`.
 | GET | `/api/setup/twenty/status` | Every manifest object and field, with `exists`. |
 | GET | `/api/calls` | Newest first. |
 | GET | `/api/calls/:id/audio` | 302 to a freshly resolved Telnyx mp3. |
-| POST | `/api/calls/:id/record` | `record_start` without inline transcription; one Whisper pass after recording saved. Needs `telnyxCallId`. |
+| POST | `/api/calls/:id/record` | `record_start` without inline transcription; one Nova-3 diarization pass after recording saved. Needs `telnyxCallId`. |
 | POST | `/api/calls/:id/reconcile` | Repair path: match a recording by from and to. |
 | POST | `/api/calls` | Creates the row. Best effort, also stamps `currentCallId`. |
 | PATCH | `/api/calls/:id` | Disposition, recording, transcript, meeting, `debugLog`. |

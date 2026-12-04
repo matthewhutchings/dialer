@@ -76,6 +76,7 @@ export function CallDetailPage() {
     queryFn: () => api.calls.get(callId ?? ""),
     enabled: !!callId,
     staleTime: 30000,
+    refetchInterval: (query) => query.state.data?.transcriptionStatus === "PENDING" ? 5000 : false,
   });
 
   // Previous / next in the same order as Call History (newest first).
@@ -93,6 +94,7 @@ export function CallDetailPage() {
     queryClient.invalidateQueries({ queryKey: ["calls"] });
     queryClient.invalidateQueries({ queryKey: ["record-activity"] });
     queryClient.invalidateQueries({ queryKey: ["call-tasks", callId] });
+    queryClient.invalidateQueries({ queryKey: ["call-transcription", callId] });
   };
   const analyze = useMutation({
     mutationFn: () => api.calls.analyze(callId ?? ""),
@@ -116,6 +118,24 @@ export function CallDetailPage() {
       else toastWarning("No recording yet", "Telnyx has no recording for this call yet. Try again in a minute.");
     },
     onError: (err) => toastError("Recording not checked", describeError(err).detail),
+  });
+  const transcription = useQuery({
+    queryKey: ["call-transcription", callId],
+    queryFn: () => api.calls.transcription(callId ?? ""),
+    enabled: !!call?.telnyxRecordingId,
+    refetchInterval: 10000,
+  });
+  const retryTranscription = useMutation({
+    mutationFn: () => api.calls.retryTranscription(callId ?? "", transcription.data?.attemptId ?? null),
+    onSuccess: () => success("Transcription saved", "The new transcript is saved. Check the AI review and linked tasks."),
+    onError: (err) => toastError("Transcription not completed", describeError(err).detail),
+    onSettled: refresh,
+  });
+  const recoverTranscription = useMutation({
+    mutationFn: () => api.calls.recoverTranscription(callId ?? ""),
+    onSuccess: () => success("Transcript recovered", "The saved result was restored without another transcription charge."),
+    onError: (err) => toastError("Recovery failed", describeError(err).detail),
+    onSettled: refresh,
   });
 
   const { data: lead } = useQuery<any>({
@@ -301,14 +321,35 @@ export function CallDetailPage() {
             <ReportCard
               title="Transcript"
               unit={call.transcriptionStatus ? callStatusLabel(call.transcriptionStatus) : "None"}
+              aside={call.telnyxRecordingId ? (
+                <Button size="sm" disabled={retryTranscription.isPending || recoverTranscription.isPending || !transcription.data?.canRetry}
+                  onClick={() => {
+                    if (transcription.data?.canRecover) {
+                      recoverTranscription.mutate();
+                      return;
+                    }
+                    if (window.confirm("Run a new Telnyx Nova-3 diarized transcription? This may incur an additional charge. A successful result replaces the saved transcript and refreshes the AI review. Existing tasks are retained.")) {
+                      retryTranscription.mutate();
+                    }
+                  }}>
+                  {recoverTranscription.isPending ? "Recovering…" : transcription.data?.canRecover ? "Recover saved transcript" : retryTranscription.isPending ? "Transcribing…" : call.transcript ? "Re-transcribe" : "Retry transcription"}
+                </Button>
+              ) : undefined}
               tip={{ title: "Transcript", icon: MessageSquare, what: "What was said on the call, transcribed from the recording.", formula: ["Recording", "→", "Transcript", "→", "AI review"] }}
             >
+              {transcription.isError && <p role="alert">Could not load transcription status. <button onClick={() => transcription.refetch()}>Retry status</button></p>}
+              {call.transcriptionStatus === "FAILED" && (
+                <p role="alert">Transcription failed or its result is uncertain. Use Retry transcription to authorize another attempt. Additional charges may apply. Any previous transcript is retained until a new result is saved.</p>
+              )}
+              {transcription.data && !transcription.data.canRetry && transcription.data.state === "SUBMITTED" && (
+                <p>A transcription is in progress. A stalled request can be retried after five minutes.</p>
+              )}
               {call.transcript ? (
                 <p className="max-h-[420px] overflow-y-auto text-[14px] leading-relaxed text-[var(--ods-text-primary)] whitespace-pre-wrap">{call.transcript}</p>
               ) : (
                 <EmptyState>{call.transcriptionStatus === "FAILED"
-                  ? "Transcription failed or its result is uncertain. Automatic resubmission is disabled to prevent duplicate charges. Contact an administrator."
-                  : hasAudio ? "Waiting for the single Telnyx Whisper transcription. Analyse uses the saved transcript and does not transcribe again." : "A transcript appears once there is a recording."}</EmptyState>
+                  ? "No new transcript was saved."
+                  : hasAudio ? "Waiting for the single Telnyx Nova-3 transcription with speaker labels. Analyse uses the saved transcript and does not transcribe again." : "A transcript appears once there is a recording."}</EmptyState>
               )}
             </ReportCard>
           </div>

@@ -5,7 +5,7 @@ import { resolveActor } from "../../lib/twenty/actor/index.js";
 import { telnyxClient, telnyxErrorMessage } from "../../lib/telnyx/index.js";
 import { analyzeCallTranscript, isAiConfigured } from "../../lib/ai/analysis/index.js";
 import { listCallTasks, repairCallTaskLinks, syncFollowUpTasks } from "../../lib/ai/analysis/followUpTasks.js";
-import { transcribeRecording } from "../../lib/ai/analysis/transcribeRecording.js";
+import { recordingTranscriptionState, recoverRecordingTranscription, TranscriptionConflict, transcribeRecording } from "../../lib/ai/analysis/transcribeRecording.js";
 import { analyzeSavedTranscript } from "../../lib/ai/analysis/analyzeSavedTranscript.js";
 import { createLogger } from "../../lib/logger/index.js";
 import type { AgencyCall } from "./types.js";
@@ -17,6 +17,52 @@ const router = Router();
 router.use(authMiddleware);
 
 const log = createLogger('calls');
+
+router.get("/:id/transcription", async (req, res) => {
+  try {
+    res.json(await recordingTranscriptionState(req.params.id as string));
+  } catch (err) {
+    log.error("Failed to load transcription status:", err instanceof Error ? err.message : String(err));
+    res.status(502).json({ error: "Could not load transcription status." });
+  }
+});
+
+router.post("/:id/transcription/recover", async (req, res) => {
+  try {
+    const call = await getTwenty<AgencyCall>("agencyCalls", req.params.id as string);
+    const text = await recoverRecordingTranscription(call.id);
+    await analyzeSavedTranscript(call.id, text, call);
+    res.json({ ok: true, call: mapCall(await getTwenty<AgencyCall>("agencyCalls", call.id)) });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    log.error("Transcription recovery failed:", error);
+    res.status(err instanceof TranscriptionConflict ? 409 : 502).json({ error });
+  }
+});
+
+router.post("/:id/transcription", async (req, res) => {
+  const afterAttemptId: unknown = req.body?.afterAttemptId;
+  if (req.body?.confirmAdditionalCharge !== true || (afterAttemptId !== null &&
+      (typeof afterAttemptId !== "string" || !/^[0-9a-f-]{36}$/i.test(afterAttemptId)))) {
+    res.status(400).json({ error: "Confirm the possible additional charge and supply the current attempt ID (or null for a first attempt)." });
+    return;
+  }
+  try {
+    const call = await getTwenty<AgencyCall>("agencyCalls", req.params.id as string);
+    if (call.aiVoiceRequestId) {
+      res.status(409).json({ error: "AI voice calls use their conversation transcript and cannot be re-transcribed here." });
+      return;
+    }
+    const text = await transcribeRecording(call.id, { afterAttemptId });
+    if (!text) throw new TranscriptionConflict("The transcription request was not submitted. Refresh its status before retrying.");
+    await analyzeSavedTranscript(call.id, text, call);
+    res.json({ ok: true, call: mapCall(await getTwenty<AgencyCall>("agencyCalls", call.id)) });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    log.error("Transcription retry failed:", error);
+    res.status(err instanceof TranscriptionConflict ? 409 : 502).json({ error });
+  }
+});
 
 // GET /api/calls — newest first. The walk returns calls in id order, and
 // Twenty ids are random UUIDs, so reversing it was not time order: today's
@@ -101,7 +147,7 @@ router.get("/:id/audio", async (req, res) => {
   }
 });
 
-// POST /api/calls/:id/record — record only; recording.saved starts one Whisper pass.
+// POST /api/calls/:id/record — recording.saved starts one diarized Nova-3 pass.
 // for the live call. Plain SIP-trunked calls are NOT auto-recorded; this is
 // what creates the recording object that later arrives via call.recording.saved.
 router.post("/:id/record", async (req, res) => {

@@ -1,10 +1,6 @@
 name: AI approved call queue
 
-on:
-  schedule:
-    # UTC includes both GMT and BST business hours. Backend enforces London hours and holidays.
-    - cron: "*/5 8-17 * * 1-5"
-  workflow_dispatch:
+on: []
 
 permissions: {}
 

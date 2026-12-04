@@ -18,28 +18,64 @@ parallel-web-search dumps used to assemble this page.
 ## Single-pass recording transcription
 
 - Dialer recordings start with `transcription: false`. On `call.recording.saved`,
-  both webhook receivers resolve a fresh recording download URL and call
-  `client.ai.audio.transcribe({model: "openai/whisper-large-v3-turbo",
-  language: "en", file_url, response_format: "json"}, {maxRetries: 0, timeout: 120000})`.
+  both webhook receivers resolve a fresh recording download URL, download the
+  audio on the server, and call
+  `client.ai.audio.transcribe({model: "deepgram/nova-3", language: "en-GB",
+  file, model_config: {diarize: true, multichannel: true, smart_format: true,
+  punctuate: true}, response_format: "verbose_json"}, {maxRetries: 0, timeout: 120000})`.
   This uses `POST /ai/audio/transcriptions`, not recording-start transcription.
-  WAV is preferred when available; MP3 is otherwise used. There are no separate
-  channel passes, automatic model fallbacks, email hints, or re-transcription on Analyse.
+  WAV is preferred when available; MP3 is otherwise used. Nova-3 processes both
+  channels in one API request and labels segments from the audio channel as
+  `Speaker 1` / `Speaker 2`. There are no separate channel passes, automatic
+  model fallbacks, email hints, or re-transcription on Analyse.
+  Direct multipart upload avoids Telnyx's `file_url content-length not found`
+  rejection for signed recording URLs. Dual-channel processing may be billed
+  by Telnyx as recording duration times channel count. Downloads have a 60-second timeout and
+  a 100 MB limit, work without a Content-Length header, and complete before
+  reserving the paid attempt. Empty or failed downloads never submit audio.
 - The transcript is saved before AI review and native contact-linked follow-up
   tasks are generated. Analyse/Re-analyse only reads that saved text. Existing
   transcripts are preserved; this change does not automatically replace historical
   transcripts. AI voice calls retain their existing conversation-event transcript
   pipeline and do not request an additional recording transcription.
 - A permanent `agencyRecordingTranscription` row uses a deterministic UUID per
-  recording. Its primary key arbitrates concurrent deliveries across deployments.
+  attempt. The first ID is derived from the recording; each authorized retry ID
+  is derived from its predecessor. Primary keys arbitrate concurrent deliveries
+  and repeated clicks across deployments. Earlier attempts are retained.
   Duplicate events reuse the cached result; legacy transcription events cannot
-  overwrite a Whisper-owned call. Reconciliation uses the same service.
-- The guarantee is **at most one paid request per recording**, not guaranteed
+  overwrite a dialer-owned transcript. Reconciliation uses the same service.
+- The guarantee is **at most one paid request per attempt**, not guaranteed
   completion: a timeout, lost reservation response, or interrupted process can
   leave the outcome uncertain. Such attempts are never resubmitted automatically.
   Provider/empty-result failures set the call's transcription status to `FAILED`.
   A cached `COMPLETED` result can repair a failed call write without another pass.
-  An interrupted `SUBMITTED` attempt needs administrator investigation; it must
-  not be deleted or reset merely because it is old.
+  An interrupted `SUBMITTED` attempt must not be deleted or reset merely because
+  it is old. Explicit reruns are available after five minutes; failed attempts
+  can be retried immediately. No retries happen automatically.
+
+- Speaker IDs are channel-derived labels, not verified names or roles. On dual
+  channel recordings, Telnyx channel 0 maps to Speaker 1 and channel 1 to
+  Speaker 2. Mono or non-diarized responses are rejected instead of being
+  presented as speaker-labelled text.
+
+### Reruns and recovery
+
+- On the call review's Recording tab, **Retry transcription** or **Re-transcribe**
+  asks for confirmation of possible additional charges. A successful rerun
+  replaces the transcript and refreshes the AI review/tasks. A failed rerun
+  retains the prior text. Old review fields are cleared when new text is saved,
+  so a failed AI review cannot show scores from a different transcript.
+  Existing Twenty tasks are retained; re-analysis uses the normal task-sync
+  rules and can create new tasks if the agreed actions differ.
+- `GET /api/calls/:id/transcription` returns the latest attempt ID and retry/
+  recovery availability. Authenticated `POST /api/calls/:id/transcription`
+  requires `{afterAttemptId, confirmAdditionalCharge: true}`. An outdated ID
+  or a live attempt returns 409. This prevents a repeated POST from silently
+  initiating another paid attempt.
+- If a result was cached but the call write failed, **Recover saved transcript**
+  restores it without an audio request or another transcription charge.
+  `POST /api/calls/:id/transcription/recover` only restores cached results;
+  it cannot submit audio. Recovery may run AI review/task generation again.
 
 ### Deployment
 
@@ -51,7 +87,7 @@ parallel-web-search dumps used to assemble this page.
    `TWENTY_BASE_URL`, `TWENTY_API_KEY`, and `TELNYX_WEBHOOK_TOKEN`. Its Telnyx
    account must have access to the selected audio model. Keep the existing
    OpenAI-compatible analysis key configured for review/tasks.
-3. Use a webhook runtime/proxy budget that covers the 120-second audio request
+3. Use a webhook runtime/proxy budget that covers the 60-second download, 120-second audio request
    plus CRM writes and AI analysis. The legacy Vercel function requests 300 seconds;
    verify that the deployment plan supports it. Delivery retries do not repeat
    the audio request.

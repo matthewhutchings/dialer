@@ -1,8 +1,6 @@
 name: Auto Label
 
-on:
-  pull_request:
-    types: [opened, synchronize, reopened]
+on: []
 
 permissions:
   contents: read

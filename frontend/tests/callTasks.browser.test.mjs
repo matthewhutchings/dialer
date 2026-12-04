@@ -39,6 +39,9 @@ test("call review shows native tasks, sync failures, retries and saved Twenty st
   let syncFailure = false;
   let readFailure = false;
   let emptyAnalysis = false;
+  let transcriptionState = { attemptId: "attempt-1", state: "FAILED", canRetry: true, canRecover: false };
+  let transcriptionPosts = 0;
+  let recoveryPosts = 0;
   const task = {
     id: "task-1", title: "Send Tech and AI information to Vanessa",
     description: "Send the agreed details to office@example.test.", status: "TODO",
@@ -54,6 +57,24 @@ test("call review shows native tasks, sync failures, retries and saved Twenty st
     if (path === "/api/prospects/facets") body = { type: { prospect: 0, lead: 0 }, creator: 0 };
     if (path === "/api/admin/activity") body = { activities: [], members: {}, totalCount: 0, truncated: false };
     if (path === `/api/calls/${call.id}`) body = call;
+    if (path === `/api/calls/${call.id}/transcription`) {
+      body = transcriptionState;
+      if (route.request().method() === "POST") {
+        transcriptionPosts++;
+        assert.deepEqual(route.request().postDataJSON(), { afterAttemptId: transcriptionState.attemptId, confirmAdditionalCharge: true });
+        call.transcript = "Recovered call transcript.";
+        call.transcriptionStatus = "READY";
+        transcriptionState = { ...transcriptionState, attemptId: "attempt-2", state: "COMPLETED" };
+        body = { ok: true };
+      }
+    }
+    if (path === `/api/calls/${call.id}/transcription/recover`) {
+      recoveryPosts++;
+      call.transcript = "Cached call transcript.";
+      call.transcriptionStatus = "READY";
+      transcriptionState = { ...transcriptionState, canRecover: false };
+      body = { ok: true };
+    }
     if (path === "/api/calls") body = [call];
     if (path === "/api/twenty/meta/agencyProspects") body = { baseUrl: "https://crm.example.test" };
     if (path === `/api/calls/${call.id}/tasks`) {
@@ -114,14 +135,36 @@ test("call review shows native tasks, sync failures, retries and saved Twenty st
   assert(await analyze.isVisible());
   call.transcript = "";
   call.transcriptionStatus = "FAILED";
+  call.telnyxRecordingId = "recording-test";
   await page.reload();
   await panel.waitFor();
   assert.equal(await panel.getByRole("button", { name: /analyze/i }).count(), 0);
   await page.getByRole("tab", { name: "Recording", exact: true }).click();
   await page.getByText(/Transcription failed or its result is uncertain/).waitFor();
+  const retry = page.getByRole("button", { name: "Retry transcription", exact: true });
+  await retry.waitFor();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await retry.click();
+  assert.equal(transcriptionPosts, 0);
+  page.once("dialog", (dialog) => {
+    assert.match(dialog.message(), /additional charge/);
+    return dialog.accept();
+  });
+  await retry.click();
+  await page.getByText("Recovered call transcript.", { exact: true }).waitFor();
+  assert.equal(transcriptionPosts, 1);
+  await page.getByRole("button", { name: "Re-transcribe", exact: true }).waitFor();
+  call.transcript = "";
   call.transcriptionStatus = "PENDING";
-  call.telnyxRecordingId = "recording-test";
+  transcriptionState = { ...transcriptionState, state: "SUBMITTED", canRetry: false };
   await page.goto(`http://127.0.0.1:${address.port}/history/${call.id}?tab=recording`);
-  await page.getByText(/Waiting for the single Telnyx Whisper transcription/).waitFor();
+  await page.getByText(/Waiting for the single Telnyx Nova-3 transcription/).waitFor();
+  assert(await page.getByRole("button", { name: "Retry transcription", exact: true }).isDisabled());
+  transcriptionState = { ...transcriptionState, state: "COMPLETED", canRetry: true, canRecover: true };
+  await page.reload();
+  await page.getByRole("button", { name: "Recover saved transcript", exact: true }).click();
+  await page.getByText("Cached call transcript.", { exact: true }).waitFor();
+  assert.equal(recoveryPosts, 1);
+  assert.equal(transcriptionPosts, 1);
   assert.deepEqual(errors, []);
 });

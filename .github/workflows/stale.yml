@@ -1,8 +1,6 @@
 name: Stale Issues and PRs
 
-on:
-  schedule:
-    - cron: '0 0 * * *'
+on: []
 
 jobs:
   stale:

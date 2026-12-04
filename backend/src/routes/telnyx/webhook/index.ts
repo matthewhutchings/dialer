@@ -26,8 +26,8 @@ const log = createLogger('telnyx-webhook');
  * Handled events:
  *   call.initiated / call.answered / call.gather.ended / call.hangup
  *                                      -> phone audio sessions (lib/audioBridge)
- *   call.recording.saved               -> attach recording, one Whisper pass, AI review/tasks
- *   call.recording.transcription.saved -> legacy transcripts only; never overwrite Whisper
+ *   call.recording.saved               -> attach recording, one Nova-3 diarization pass, AI review/tasks
+ *   call.recording.transcription.saved -> legacy transcripts only; never overwrite dialer transcription
  *   call.recording.error               -> transcriptionStatus=FAILED
  * Everything else -> 200 + logged (Telnyx retries 500s, so only fail on real errors).
  *
@@ -133,11 +133,11 @@ async function handleTranscriptionSaved(p: any): Promise<string> {
     p?.transcript ?? p?.transcription_text ?? p?.text ?? p?.transcription?.text;
   if (!callControlId) return "missing call_control_id";
   const existing = await findCallByTelnyxId(callControlId);
-  if (existing && await hasRecordingTranscription(existing.id)) return "ignored legacy transcript: Whisper owns this call";
+  if (existing && await hasRecordingTranscription(existing.id)) return "ignored legacy transcript: dialer transcription owns this call";
   if (!existing) {
     const orphan = await findOpenCallByParties(p?.from, p?.to);
     if (!orphan) return "no matching call row";
-    if (await hasRecordingTranscription(orphan.id)) return "ignored legacy transcript: Whisper owns this call";
+    if (await hasRecordingTranscription(orphan.id)) return "ignored legacy transcript: dialer transcription owns this call";
     const patch: Record<string, unknown> = { telnyxCallId: callControlId, transcriptionStatus: "READY" };
     if (text) patch.transcript = text;
     await updateTwenty<AgencyCall>('agencyCalls', orphan.id, patch);

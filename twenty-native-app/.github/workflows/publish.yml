@@ -13,11 +13,7 @@
 # organization the provenance points to.
 name: Publish
 
-on:
-  push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+on: []
 
 permissions:
   contents: read

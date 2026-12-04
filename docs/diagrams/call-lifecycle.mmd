@@ -58,7 +58,7 @@ sequenceDiagram
     API->>TW: PATCH agencyCalls telnyxRecordingId/recordingUrl
     API->>TX: recordings.retrieve for fresh download URL
     API->>TW: Create permanent agencyRecordingTranscription reservation
-    API->>TX: ai.audio.transcribe {Whisper large-v3-turbo, language:en, file_url} (no retries)
+    API->>TX: ai.audio.transcribe {Nova-3, en-GB, diarize + multichannel, file upload} (one request)
     TX-->>API: transcript text
     API->>TW: Save transcription result on reservation (recoverable)
     API->>TW: PATCH agencyCalls transcript, transcriptionStatus=READY
@@ -86,7 +86,7 @@ sequenceDiagram
     API-->>SP: 302 to the fresh URL
     Note over API,TX: the Telnyx API key never leaves the server
 
-    A->>SP: analyze saved transcript (or auto after Whisper completes)
+    A->>SP: analyze saved speaker-labelled transcript (or auto after transcription)
     SP->>API: POST /api/calls/:id/analyze
     API->>AI: chat/completions {transcript}
     AI-->>API: {summary, sentiment, score, keyPoints, confidence}
